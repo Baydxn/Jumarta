@@ -19,7 +19,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { CATEGORIES, formatPrice } from '../data/catalog';
-import { uploadMediaFile } from '../lib/appwrite';
+import { uploadMediaFile } from '../lib/supabase';
 import {
   createMessageDoc,
   createNotificationDoc,
@@ -39,7 +39,7 @@ import {
   updateWalletTopUpStatusDoc,
   upsertUserDocument,
   type StoredMessageRecord,
-} from '../lib/appwriteService';
+} from '../lib/supabaseService';
 import { useStore } from '../store/useStore';
 import type { CatalogItem, Order, ServiceBooking, Vendor, WalletTopUp } from '../types';
 
@@ -71,7 +71,7 @@ export const AdminPage: React.FC = () => {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Admin-wide data fetched from Appwrite
+  // Admin-wide data fetched from Supabase
   const [adminOrders, setAdminOrders] = useState<Order[]>(localOrders);
   const [adminBookings, setAdminBookings] = useState<ServiceBooking[]>(localBookings);
   const [adminTopUps, setAdminTopUps] = useState<WalletTopUp[]>(localTopUps);
@@ -140,7 +140,7 @@ export const AdminPage: React.FC = () => {
     try {
       const url = await uploadMediaFile(file);
       onUrl(url);
-      showToast('Uploaded to Appwrite Storage!', 'success');
+      showToast('Uploaded to Supabase Storage!', 'success');
     } catch (err: any) {
       showToast(err?.message || 'Storage upload failed — check bucket permissions.', 'info');
     } finally {
@@ -214,7 +214,7 @@ export const AdminPage: React.FC = () => {
             </div>
             <h1 className="mt-4 text-2xl font-extrabold text-neutral-950">Jumarta Admin Console</h1>
             <p className="mt-1 text-xs text-neutral-500">
-              Role-protected access. Sign in with your Admin Appwrite email.
+              Role-protected access. Sign in with your Admin Supabase email.
             </p>
           </div>
 
@@ -482,7 +482,7 @@ export const AdminPage: React.FC = () => {
               <p className="flex items-center gap-1.5 text-[11px] font-semibold">
                 <Database className="h-3 w-3 text-[#F05206]" />
                 <span className={appwriteConnected ? 'text-emerald-600' : 'text-amber-600'}>
-                  {appwriteConnected ? 'Connected to Appwrite Live' : 'Setup Pending (Using local seed)'}
+                  {appwriteConnected ? 'Connected to Supabase Live' : 'Setup Pending (Using local seed)'}
                 </span>
               </p>
             </div>
@@ -494,7 +494,7 @@ export const AdminPage: React.FC = () => {
               onClick={() => {
                 refreshBackend();
                 loadAdminData();
-                showToast('Synced with Appwrite', 'info');
+                showToast('Synced with Supabase', 'info');
               }}
               className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-bold text-neutral-700 hover:border-[#F05206] hover:text-[#F05206]"
             >

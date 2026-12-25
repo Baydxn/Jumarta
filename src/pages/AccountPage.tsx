@@ -127,7 +127,7 @@ export const AccountPage: React.FC = () => {
   const [disputeBookingId, setDisputeBookingId] = useState<string | null>(null);
   const [disputeReason, setDisputeReason] = useState('');
 
-  // If logged out, show Appwrite Auth sign-in / sign-up card
+  // If logged out, show Supabase Auth sign-in / sign-up card
   if (isLoggedOut) {
     const handleAuthSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -150,7 +150,7 @@ export const AccountPage: React.FC = () => {
           {authMode === 'login' ? 'Sign in to Jumarta' : 'Create your account'}
         </h1>
         <p className="mt-1 text-center text-xs text-neutral-500 sm:text-sm">
-          Synced securely with Appwrite Auth, Wallet Escrow & Realtime Chat.
+          Synced securely with Supabase Auth, Wallet Escrow & Realtime Chat.
         </p>
 
         <form
@@ -1272,7 +1272,7 @@ export const AccountPage: React.FC = () => {
             </div>
           </section>
 
-          {/* Email verification banner (when logged in with Appwrite & unverified) */}
+          {/* Email verification banner (when logged in with Supabase & unverified) */}
           {authUser && !authUser.emailVerification && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
               <span className="font-semibold">

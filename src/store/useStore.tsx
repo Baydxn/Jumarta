@@ -1,5 +1,4 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { Models } from 'appwrite';
 import {
   CATALOG_ITEMS,
   HERO_BANNERS,
@@ -14,10 +13,10 @@ import {
   STORY_BANNERS,
   VENDORS,
 } from '../data/catalog';
-import { ADMIN_EMAILS, COLLECTIONS } from '../lib/appwrite';
+import { ADMIN_EMAILS, TABLES } from '../lib/supabase';
 import {
+  type AuthUser,
   buildThreadsFromMessages,
-  completeEmailVerification,
   createMessageDoc,
   createNotificationDoc,
   createOrderDoc,
@@ -46,11 +45,11 @@ import {
   signInWithEmail,
   signOutAccount,
   signUpWithEmail,
-  subscribeToCollection,
+  subscribeToTable,
   updateAccountName,
   updateServiceBookingStatusDoc,
   upsertUserDocument,
-} from '../lib/appwriteService';
+} from '../lib/supabaseService';
 import type {
   AccountSubView,
   Address,
@@ -223,7 +222,7 @@ interface StoreContextValue {
   refreshBackend: () => Promise<void>;
 
   // Auth
-  authUser: Models.User<Models.Preferences> | null;
+  authUser: AuthUser | null;
   isAuthLoading: boolean;
   isAdmin: boolean;
   signIn: (email: string, password: string) => Promise<{ ok: boolean; message?: string }>;
@@ -315,7 +314,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [appwriteConnected, setAppwriteConnected] = useState(false);
 
   // Auth state
-  const [authUser, setAuthUser] = useState<Models.User<Models.Preferences> | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
 
   const [activeTab, setActiveTabState] = useState<TabId>('home');
@@ -398,12 +397,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (activeAuth) {
       const [userDoc, remoteOrders, remoteBookings, remoteTopUps, remoteNotifs, remoteMsgs] =
         await Promise.all([
-          fetchUserDocument(activeAuth.$id, activeAuth),
-          fetchOrders(activeAuth.$id),
-          fetchServiceBookings(activeAuth.$id),
-          fetchWalletTopUps(activeAuth.$id),
-          fetchNotifications(activeAuth.$id),
-          fetchMessages({ userId: activeAuth.$id }),
+          fetchUserDocument(activeAuth.id, activeAuth),
+          fetchOrders(activeAuth.id),
+          fetchServiceBookings(activeAuth.id),
+          fetchWalletTopUps(activeAuth.id),
+          fetchNotifications(activeAuth.id),
+          fetchMessages({ userId: activeAuth.id }),
         ]);
 
       if (userDoc) {
@@ -424,7 +423,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...prev,
           user: {
             ...prev.user,
-            id: activeAuth.$id,
+            id: activeAuth.id,
             email,
             fullName: activeAuth.name || prev.user.fullName,
             username: `@${email.split('@')[0]}`,
@@ -482,25 +481,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setIsAuthLoading(false);
   }, []);
 
-  // Handle email verification redirect (?verify=1&userId=...&secret=...)
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const userId = params.get('userId');
-    const secret = params.get('secret');
-    if (params.get('verify') === '1' && userId && secret) {
-      completeEmailVerification(userId, secret)
-        .then(() => {
-          showToast('Email verified successfully!', 'success');
-          window.history.replaceState({}, '', window.location.pathname);
-          refreshBackend();
-        })
-        .catch(() => {
-          showToast('Verification link expired or invalid', 'info');
-        });
-    }
-  }, [refreshBackend, showToast]);
-
-  // Initial branded load animation + Appwrite fetch
+  // Initial branded load animation + Supabase fetch
   useEffect(() => {
     triggerLoader(850);
     refreshBackend();
@@ -509,16 +490,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [triggerLoader, refreshBackend]);
 
-  // Appwrite Realtime subscriptions so Admin panel & Storefront stay live
+  // Supabase Realtime subscriptions so Admin panel & Storefront stay live
   useEffect(() => {
     const unsubs: (() => void)[] = [];
 
     unsubs.push(
-      subscribeToCollection(COLLECTIONS.listings, ({ events, payload }) => {
-        if (!payload?.$id) return;
-        const isDelete = events.some((e) => e.endsWith('.delete'));
-        if (isDelete) {
-          setItems((prev) => prev.filter((i) => i.id !== payload.$id));
+      subscribeToTable(TABLES.listings, (eventType, payload) => {
+        if (!payload?.id) return;
+        if (eventType === 'DELETE') {
+          setItems((prev) => prev.filter((i) => i.id !== payload.id));
         } else {
           const mapped = mapListingDoc(payload);
           setItems((prev) => {
@@ -530,7 +510,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     unsubs.push(
-      subscribeToCollection(COLLECTIONS.banners, () => {
+      subscribeToTable(TABLES.banners, () => {
         fetchBanners().then((res) => {
           if (!res) return;
           if (res.hero.length > 0) setHeroBanners(res.hero);
@@ -541,27 +521,24 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     unsubs.push(
-      subscribeToCollection(COLLECTIONS.notifications, ({ events, payload }) => {
-        if (!payload?.$id) return;
-        const isCreate = events.some((e) => e.endsWith('.create'));
-        if (isCreate) {
-          const targetUser = String(payload.user_id || 'all');
-          if (targetUser === 'all' || (authUser && targetUser === authUser.$id)) {
-            const notif = mapNotificationDoc(payload);
-            setPersisted((prev) => {
-              if (prev.notifications.some((n) => n.id === notif.id)) return prev;
-              return { ...prev, notifications: [notif, ...prev.notifications] };
-            });
-            showToast(notif.title, 'info');
-          }
+      subscribeToTable(TABLES.notifications, (eventType, payload) => {
+        if (!payload?.id || eventType !== 'INSERT') return;
+        const targetUser = String(payload.user_id || 'all');
+        if (targetUser === 'all' || (authUser && targetUser === authUser.id)) {
+          const notif = mapNotificationDoc(payload);
+          setPersisted((prev) => {
+            if (prev.notifications.some((n) => n.id === notif.id)) return prev;
+            return { ...prev, notifications: [notif, ...prev.notifications] };
+          });
+          showToast(notif.title, 'info');
         }
       })
     );
 
     unsubs.push(
-      subscribeToCollection(COLLECTIONS.serviceBookings, ({ payload }) => {
-        if (!payload?.$id) return;
-        if (authUser && payload.user_id !== authUser.$id) return;
+      subscribeToTable(TABLES.serviceBookings, (_eventType, payload) => {
+        if (!payload?.id) return;
+        if (authUser && payload.user_id !== authUser.id) return;
         const bk = mapServiceBookingDoc(payload);
         setPersisted((prev) => {
           const exists = prev.serviceBookings.some((b) => b.id === bk.id);
@@ -576,9 +553,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     unsubs.push(
-      subscribeToCollection(COLLECTIONS.orders, ({ payload }) => {
-        if (!payload?.$id) return;
-        if (authUser && payload.user_id !== authUser.$id) return;
+      subscribeToTable(TABLES.orders, (_eventType, payload) => {
+        if (!payload?.id) return;
+        if (authUser && payload.user_id !== authUser.id) return;
         const ord = mapOrderDoc(payload);
         setPersisted((prev) => {
           const exists = prev.orders.some((o) => o.id === ord.id);
@@ -593,9 +570,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     unsubs.push(
-      subscribeToCollection(COLLECTIONS.walletTopups, ({ payload }) => {
-        if (!payload?.$id) return;
-        if (authUser && payload.user_id !== authUser.$id) return;
+      subscribeToTable(TABLES.walletTopups, (_eventType, payload) => {
+        if (!payload?.id) return;
+        if (authUser && payload.user_id !== authUser.id) return;
         const tu = mapTopUpDoc(payload);
         setPersisted((prev) => {
           const exists = prev.walletTopUps.some((t) => t.id === tu.id);
@@ -607,7 +584,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           };
         });
         if (tu.status === 'approved' && authUser) {
-          fetchUserDocument(authUser.$id, authUser).then((doc) => {
+          fetchUserDocument(authUser.id, authUser).then((doc) => {
             if (doc) setPersisted((prev) => ({ ...prev, user: doc.user }));
           });
         }
@@ -615,11 +592,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     unsubs.push(
-      subscribeToCollection(COLLECTIONS.messages, ({ events, payload }) => {
-        if (!payload?.$id) return;
-        if (!events.some((e) => e.endsWith('.create'))) return;
+      subscribeToTable(TABLES.messages, (eventType, payload) => {
+        if (!payload?.id || eventType !== 'INSERT') return;
         const rec = mapMessageDoc(payload);
-        if (authUser && rec.userId && rec.userId !== authUser.$id) return;
+        if (authUser && rec.userId && rec.userId !== authUser.id) return;
 
         if (rec.channel === 'support') {
           setPersisted((prev) => {
@@ -698,7 +674,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const syncUserPatch = useCallback(
     (patch: Parameters<typeof upsertUserDocument>[1]) => {
       if (!authUser) return;
-      upsertUserDocument(authUser.$id, patch).catch(() => {});
+      upsertUserDocument(authUser.id, patch).catch(() => {});
     },
     [authUser]
   );
@@ -1015,9 +991,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setAppliedPromo(null);
 
       if (authUser) {
-        createOrderDoc(newOrder, authUser.$id).catch(() => {});
+        createOrderDoc(newOrder, authUser.id).catch(() => {});
         createNotificationDoc({
-          userId: authUser.$id,
+          userId: authUser.id,
           title: newNotification.title,
           message: newNotification.message,
           type: 'order',
@@ -1052,7 +1028,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!Number.isFinite(amount) || amount <= 0) {
         return { ok: false, message: 'Enter a valid amount greater than $0.' };
       }
-      const userId = authUser?.$id || persisted.user.id || 'demo-user';
+      const userId = authUser?.id || persisted.user.id || 'demo-user';
       const newTopUp: WalletTopUp = {
         id: `tu-${Date.now()}`,
         userId,
@@ -1073,7 +1049,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (authUser) {
         try {
           const saved = await createWalletTopUpDoc({
-            userId: authUser.$id,
+            userId: authUser.id,
             userEmail: persisted.user.email,
             userName: persisted.user.fullName,
             amount: newTopUp.amount,
@@ -1108,7 +1084,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       const vendor = getVendor(item.vendorId);
       const nextBalance = +(persisted.user.walletBalance - input.price).toFixed(2);
-      const userId = authUser?.$id || persisted.user.id || 'demo-user';
+      const userId = authUser?.id || persisted.user.id || 'demo-user';
 
       const newBooking: ServiceBooking = {
         id: `bk-${Date.now()}`,
@@ -1152,7 +1128,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (authUser) {
         try {
           const saved = await createServiceBookingDoc({
-            userId: authUser.$id,
+            userId: authUser.id,
             userName: persisted.user.fullName,
             listingId: newBooking.listingId,
             listingTitle: newBooking.listingTitle,
@@ -1175,7 +1151,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           // keep local entry if collection isn't created yet
         }
         createNotificationDoc({
-          userId: authUser.$id,
+          userId: authUser.id,
           title: notif.title,
           message: notif.message,
           type: 'service',
@@ -1268,7 +1244,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         reviews: [newRev, ...prev.reviews],
       }));
       if (authUser) {
-        createReviewDoc({ ...newRev, userId: authUser.$id }).catch(() => {});
+        createReviewDoc({ ...newRev, userId: authUser.id }).catch(() => {});
       }
       showToast('Review submitted — thank you!', 'success');
     },
@@ -1371,7 +1347,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setSelectedThreadId(existing.id);
           return prev;
         }
-        const newThreadId = authUser ? `dm-${authUser.$id}-${vendorId}` : `th-${vendorId}-${Date.now()}`;
+        const newThreadId = authUser ? `dm-${authUser.id}-${vendorId}` : `th-${vendorId}-${Date.now()}`;
         const newThread: MessageThread = {
           id: newThreadId,
           title: vendor.name,
@@ -1424,7 +1400,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         createMessageDoc({
           threadId,
           channel: 'vendor_dm',
-          userId: authUser.$id,
+          userId: authUser.id,
           userName: persisted.user.fullName,
           vendorId: thread?.vendorId,
           vendorName: thread?.title,
@@ -1454,9 +1430,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       if (authUser) {
         createMessageDoc({
-          threadId: `support-${authUser.$id}`,
+          threadId: `support-${authUser.id}`,
           channel: 'support',
-          userId: authUser.$id,
+          userId: authUser.id,
           userName: persisted.user.fullName,
           senderRole: 'user',
           text: trimmed,
